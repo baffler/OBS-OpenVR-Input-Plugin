@@ -128,6 +128,11 @@ static void win_openvr_init(void *data, bool forced = false)
 		return;
 	}
 
+	if (!vr::VR_IsRuntimeInstalled()) {
+		context->lastCheckTick = GetTickCount64();
+		return;
+	}
+
 	// Init OpenVR, create D3D11 device and get shared mirror texture
 	vr::EVRInitError err = vr::VRInitError_None;
 	vr::VR_Init(&err, vr::VRApplication_Background);

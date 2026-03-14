@@ -1,0 +1,3 @@
+[submodule "deps/openvr-master"]
+	path = deps/openvr-master
+	url = https://github.com/ValveSoftware/openvr
