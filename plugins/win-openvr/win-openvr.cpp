@@ -3,8 +3,6 @@
 // by Keijo "Kegetys" Ruotsalainen, http://www.kegetys.fi
 //
 
-#define _CRT_SECURE_NO_WARNINGS
-
 #include <obs-module.h>
 #include <graphics/image-file.h>
 #include <util/platform.h>
@@ -65,7 +63,7 @@ struct win_openvr {
 
 	ID3D11Texture2D *texCrop;
 
-	DWORD lastCheckTick;
+	ULONGLONG lastCheckTick;
 
 	// Set in win_openvr_init, 0 until then.
 	unsigned int device_width;
@@ -78,6 +76,9 @@ struct win_openvr {
 
 	bool initialized;
 	bool active;
+	
+	// Add polling backoff variables
+	unsigned int failedCheckCount;
 
 	// Set in win_openvr_properties, null until then.
 	obs_property_t *crop_left;
@@ -122,14 +123,19 @@ static void win_openvr_init(void *data, bool forced = false)
 	if (context->initialized)
 		return;
 
+	// Smart polling backoff: start at 1000ms delay, expand to 10000ms delay after repeated failures (5)
+	// This reduces the underlying Valve IPC memory leak footprint by 90% while still preserving initial speed
+	ULONGLONG delayLimit = (context->failedCheckCount < 5) ? 1000 : 10000;
+
 	// Dont attempt to init OVR too often due to memory leak in VR_Init
 	// TODO: OpenVR v1.10.30 should no longer have the memory leakA
-	if (GetTickCount64() - 1000 < context->lastCheckTick && !forced) {
+	if (GetTickCount64() - delayLimit < context->lastCheckTick && !forced) {
 		return;
 	}
 
 	if (!vr::VR_IsRuntimeInstalled()) {
 		context->lastCheckTick = GetTickCount64();
+		if (context->failedCheckCount < 5) context->failedCheckCount++;
 		return;
 	}
 
@@ -140,9 +146,11 @@ static void win_openvr_init(void *data, bool forced = false)
 		debug("OpenVR not available");
 		// OpenVR not available
 		context->lastCheckTick = GetTickCount64();
+		if (context->failedCheckCount < 5) context->failedCheckCount++;
 		return;
 	}
 	IsVRSystemInitialized = true;
+	context->failedCheckCount = 0; // successfully initialized, ready to reset for next cycle
 
 	HRESULT hr;
 	D3D_FEATURE_LEVEL featureLevel;
@@ -232,7 +240,7 @@ static void win_openvr_init(void *data, bool forced = false)
 
 	obs_enter_graphics();
 	gs_texture_destroy(context->texture);
-	context->texture = gs_texture_open_shared((uint32_t)handle);
+	context->texture = gs_texture_open_shared((uint32_t)(uintptr_t)handle);
 	obs_leave_graphics();
 
 	context->initialized = true;
@@ -295,14 +303,14 @@ static void win_openvr_update(void *data, obs_data_t *settings)
 	context->righteye = obs_data_get_bool(settings, "righteye");
 
 	if (context->righteye) {
-		context->crop.left = obs_data_get_int(settings, "cropleft");
-		context->crop.right = obs_data_get_int(settings, "cropright");
+		context->crop.left = (unsigned int)obs_data_get_int(settings, "cropleft");
+		context->crop.right = (unsigned int)obs_data_get_int(settings, "cropright");
 	} else {
-		context->crop.left = obs_data_get_int(settings, "cropright");
-		context->crop.right = obs_data_get_int(settings, "cropleft");
+		context->crop.left = (unsigned int)obs_data_get_int(settings, "cropright");
+		context->crop.right = (unsigned int)obs_data_get_int(settings, "cropleft");
 	}
-	context->crop.top = obs_data_get_int(settings, "croptop");
-	context->crop.bottom = obs_data_get_int(settings, "cropbottom");
+	context->crop.top = (unsigned int)obs_data_get_int(settings, "croptop");
+	context->crop.bottom = (unsigned int)obs_data_get_int(settings, "cropbottom");
 
 	if (context->initialized) {
 		win_openvr_deinit(data);
@@ -354,6 +362,8 @@ static void *win_openvr_create(obs_data_t *settings, obs_source_t *source)
 	context->tex = NULL;
 	context->texture = NULL;
 	context->texCrop = NULL;
+	context->lastCheckTick = 0;
+	context->failedCheckCount = 0;
 
 	context->width = context->height = 100;
 
